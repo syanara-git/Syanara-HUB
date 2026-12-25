@@ -1,0 +1,44 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-multica}
+      POSTGRES_USER: ${POSTGRES_USER:-multica}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - multica_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-multica} -d ${POSTGRES_DB:-multica}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    # No host port exposed; only reachable on the internal Docker network.
+
+  backend:
+    image: ghcr.io/multica-ai/multica-server:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-multica}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-multica}?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      FRONTEND_URL: ${FRONTEND_URL:-http://${TAILSCALE_IP}:3000}
+    # Tailscale-only port binding
+    ports:
+      - "${TAILSCALE_IP:?Set TAILSCALE_IP in .env}:${BACKEND_PORT:-8080}:8080"
+
+  frontend:
+    image: ghcr.io/multica-ai/multica-web:latest
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://${TAILSCALE_IP}:8080}
+    # Tailscale-only port binding
+    ports:
+      - "${TAILSCALE_IP:?Set TAILSCALE_IP in .env}:${FRONTEND_PORT:-3000}:3000"
+
+volumes:
+  multica_pgdata:

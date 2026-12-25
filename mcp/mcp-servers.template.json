@@ -1,0 +1,39 @@
+{
+  "mcpServers": {
+    "postgres": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-postgres",
+        "${DATABASE_URL}"
+      ],
+      "env": {
+        "DATABASE_URL": "postgresql://multica:CHANGE_ME@127.0.0.1:5432/multica"
+      }
+    },
+    "chrome-devtools": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "chrome-devtools-mcp@latest"
+      ]
+    },
+    "context7": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@upstash/context7-mcp@latest"
+      ]
+    },
+    "google-stitch": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@google/stitch-mcp@latest"
+      ],
+      "env": {
+        "STITCH_API_KEY": "CHANGE_ME_OPTIONAL"
+      }
+    }
+  }
+}
