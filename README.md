@@ -7,7 +7,17 @@ Agent-as-Code backup & zero-cost self-host fallback repository for the Multica A
 - `agents/` — Agent definitions, prompts, and role specs
 - `skills/` — Reusable agent skills & workflows
 - `mcp/` — MCP server configurations (no secrets committed!)
+- `library/` — Role/job-based repository (`frontend/`, `backend/`, `devops/`, `cybersecurity/`, `qa/`, `report/`, `mcp/`, plus custom roles)
+- `hub/` — Local web UI + zero-dependency Node API to upload, create, edit, rename, delete, preview, copy, download, and export `.md`/`.json` files directly inside this repo
 - `self-host-fallback/` — Docker Compose fallback stack with Tailscale-only port binding
+
+## Agent Ops Hub (Skills & MCP Repo UI)
+```powershell
+cd hub
+npm install
+npm start
+```
+Open `http://localhost:4177` (or `http://<tailscale-ip>:4177` from your co-founder's laptop).
 
 ## Quick Start Checklist (P1)
 

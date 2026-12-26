@@ -13,3 +13,7 @@
 .DS_Store
 Thumbs.db
 .vscode/settings.json
+
+# Hub build & dependencies
+hub/node_modules
+hub/dist
