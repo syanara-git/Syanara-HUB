@@ -13,6 +13,7 @@ import {
   FileText,
   LogOut,
   Moon,
+  Network,
   Save,
   Search,
   Sun,
@@ -36,6 +37,7 @@ import {
 } from './api';
 import { AuthGate } from './AuthGate';
 import { FolderTreeSidebar } from './FolderTreeSidebar';
+import { GraphView } from './GraphView';
 import type { CategoryItem, FileDetail, FileSummary, UploadResultItem } from './types';
 
 type ViewMode = 'split' | 'edit' | 'preview';
@@ -108,6 +110,7 @@ function HubWorkspace({ email, signOut }: { email: string; signOut: () => Promis
 
   const [newFileName, setNewFileName] = useState('');
   const [showNewFile, setShowNewFile] = useState(false);
+  const [showGraph, setShowGraph] = useState(false);
 
   const [isDragging, setIsDragging] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -402,6 +405,18 @@ function HubWorkspace({ email, signOut }: { email: string; signOut: () => Promis
         <div className="flex items-center gap-2">
           <button
             type="button"
+            onClick={() => setShowGraph((v) => !v)}
+            className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-medium ${
+              showGraph
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)]'
+            }`}
+          >
+            <Network className="h-3.5 w-3.5" />
+            Graph
+          </button>
+          <button
+            type="button"
             onClick={() => openUploadModal([])}
             className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-medium hover:bg-[var(--surface-muted)]"
           >
@@ -480,7 +495,16 @@ function HubWorkspace({ email, signOut }: { email: string; signOut: () => Promis
         </div>
       ) : null}
 
-      {/* Main 3-pane layout */}
+      {/* Main layout: Graph View OR 3-pane editor */}
+      {showGraph ? (
+        <GraphView
+          categories={categories}
+          dark={dark}
+          onOpenFile={(category, name) => openFile(category, name)}
+          onSelectFolder={(catId) => setSelectedCategory(catId)}
+          onClose={() => setShowGraph(false)}
+        />
+      ) : (
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <FolderTreeSidebar
           categories={categories}
@@ -736,6 +760,7 @@ function HubWorkspace({ email, signOut }: { email: string; signOut: () => Promis
           )}
         </main>
       </div>
+      )}
 
       {/* Folder Create / Subfolder / Rename Modal */}
       {folderModal ? (

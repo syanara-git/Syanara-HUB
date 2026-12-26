@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import type { CategoryItem, FileDetail, FileSummary, UploadResultItem } from './types';
+import type { CategoryItem, FileDetail, FileSummary, GraphDoc, UploadResultItem } from './types';
 
 const ALLOWED_EXTS = ['.md', '.json', '.txt', '.yaml', '.yml'];
 
@@ -313,6 +313,22 @@ export async function downloadSingleFile(category: string, name: string): Promis
     ? 'application/json;charset=utf-8'
     : 'text/markdown;charset=utf-8';
   triggerBrowserDownload(detail.name, detail.content, mime);
+}
+
+export async function fetchGraphDocs(): Promise<GraphDoc[]> {
+  const { data, error } = await supabase
+    .from('ops_files')
+    .select('category_id, name, content, size_bytes');
+
+  if (error) throw new Error(error.message);
+
+  return (data || []).map((row) => ({
+    id: `file:${row.category_id}/${row.name}`,
+    name: row.name,
+    category: row.category_id,
+    content: row.content,
+    size: row.size_bytes || 0,
+  }));
 }
 
 export async function exportCategoryBundle(

@@ -30,3 +30,11 @@ export interface UploadResultItem {
   ok: boolean;
   error?: string;
 }
+
+export interface GraphDoc {
+  id: string;
+  name: string;
+  category: string;
+  content: string;
+  size: number;
+}
