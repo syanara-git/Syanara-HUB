@@ -11,6 +11,7 @@ import {
   FileText,
   Folder,
   FolderPlus,
+  LogOut,
   Moon,
   Save,
   Search,
@@ -21,13 +22,14 @@ import {
 import {
   createCategory,
   deleteFile,
+  downloadSingleFile,
+  exportCategoryBundle,
   fetchCategories,
   fetchFile,
   fetchFiles,
-  getDownloadUrl,
-  getExportUrl,
   saveFile,
 } from './api';
+import { AuthGate } from './AuthGate';
 import type { CategoryItem, FileDetail, FileSummary } from './types';
 
 type ViewMode = 'split' | 'edit' | 'preview';
@@ -62,6 +64,14 @@ function defaultTemplateFor(category: string, filename: string): string {
 }
 
 export function App() {
+  return (
+    <AuthGate>
+      {({ email, signOut }) => <HubWorkspace email={email} signOut={signOut} />}
+    </AuthGate>
+  );
+}
+
+function HubWorkspace({ email, signOut }: { email: string; signOut: () => Promise<void> }) {
   const [dark, setDark] = useState<boolean>(() => {
     const saved = localStorage.getItem('ops_hub_theme');
     return saved ? saved === 'dark' : true;
@@ -305,13 +315,14 @@ export function App() {
             <Upload className="h-3.5 w-3.5" />
             Upload
           </button>
-          <a
-            href={getExportUrl(selectedCategory)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-medium hover:bg-[var(--surface-muted)]"
+          <button
+            type="button"
+            onClick={() => exportCategoryBundle(selectedCategory)}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-medium hover:bg-[var(--surface-muted)]"
           >
             <Archive className="h-3.5 w-3.5" />
             Export
-          </a>
+          </button>
           <button
             type="button"
             onClick={() => setShowNewFile((v) => !v)}
@@ -327,6 +338,15 @@ export function App() {
             className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)]"
           >
             {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={signOut}
+            title={`Keluar (${email})`}
+            aria-label="Keluar"
+            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--danger)]"
+          >
+            <LogOut className="h-4 w-4" />
           </button>
         </div>
       </header>
@@ -532,13 +552,14 @@ export function App() {
                             {item.category} · {formatBytes(item.size)}
                           </p>
                         </button>
-                        <a
-                          href={getDownloadUrl(item.category, item.name)}
+                        <button
+                          type="button"
+                          onClick={() => downloadSingleFile(item.category, item.name)}
                           aria-label={`Download ${item.name}`}
-                          className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)]"
+                          className="cursor-pointer rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)]"
                         >
                           <Download className="h-3.5 w-3.5" />
-                        </a>
+                        </button>
                       </div>
                       {item.preview ? (
                         <p className="line-clamp-2 text-[11px] leading-snug text-[var(--text-muted)]">
@@ -562,9 +583,8 @@ export function App() {
                 Pilih file untuk melihat atau mengedit
               </p>
               <p className="max-w-sm text-xs">
-                Semua perubahan langsung tersimpan ke file asli di{' '}
-                <code className="rounded bg-[var(--surface-muted)] px-1">C:\mystuff\agency-agent-ops</code>{' '}
-                dan siap di-commit ke Git.
+                Semua perubahan tersimpan permanen di <strong>Supabase Postgres</strong> dan bisa
+                diakses 24/7 oleh tim yang terdaftar.
               </p>
             </div>
           ) : (
@@ -619,13 +639,14 @@ export function App() {
                   >
                     {copied ? <Check className="h-3.5 w-3.5 text-[var(--success)]" /> : <Copy className="h-3.5 w-3.5" />}
                   </button>
-                  <a
-                    href={getDownloadUrl(activeFile.category, activeFile.name)}
+                  <button
+                    type="button"
+                    onClick={() => downloadSingleFile(activeFile.category, activeFile.name)}
                     title="Download file"
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border)] px-2.5 text-xs hover:bg-[var(--surface-muted)]"
+                    className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-[var(--border)] px-2.5 text-xs hover:bg-[var(--surface-muted)]"
                   >
                     <Download className="h-3.5 w-3.5" />
-                  </a>
+                  </button>
                   <button
                     type="button"
                     onClick={handleSave}

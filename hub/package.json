@@ -4,13 +4,14 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "node server.mjs",
-    "dev:ui": "vite --host 0.0.0.0",
+    "dev": "vite --host 0.0.0.0",
+    "dev:local-fs": "node server.mjs",
     "build": "tsc --noEmit && vite build",
-    "start": "npm run build && node server.mjs",
+    "preview": "vite preview --host 0.0.0.0",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.121.0",
     "lucide-react": "^0.487.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
