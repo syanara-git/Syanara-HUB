@@ -2,6 +2,7 @@ export interface CategoryItem {
   id: string;
   label: string;
   group: 'core' | 'library';
+  parentId: string | null;
   count: number;
 }
 
@@ -22,4 +23,10 @@ export interface FileDetail {
   size: number;
   updatedAt: string;
   content: string;
+}
+
+export interface UploadResultItem {
+  name: string;
+  ok: boolean;
+  error?: string;
 }

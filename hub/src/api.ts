@@ -1,15 +1,9 @@
 import { supabase } from './supabase';
-import type { CategoryItem, FileDetail, FileSummary } from './types';
+import type { CategoryItem, FileDetail, FileSummary, UploadResultItem } from './types';
 
 const ALLOWED_EXTS = ['.md', '.json', '.txt', '.yaml', '.yml'];
 
-function toLabel(slug: string): string {
-  return slug
-    .replace(/[-_]+/g, ' ')
-    .replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-function sanitizeSlug(raw: string): string {
+export function sanitizeSlug(raw: string): string {
   return raw
     .trim()
     .toLowerCase()
@@ -17,7 +11,13 @@ function sanitizeSlug(raw: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
-function validateFilename(name: string): void {
+function toLabel(slug: string): string {
+  return slug
+    .replace(/[-_]+/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+export function validateFilename(name: string): void {
   const trimmed = name.trim();
   if (!trimmed || trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..')) {
     throw new Error('Nama file tidak boleh mengandung slash atau "..".');
@@ -26,6 +26,21 @@ function validateFilename(name: string): void {
   if (!ALLOWED_EXTS.some((ext) => lower.endsWith(ext))) {
     throw new Error('Ekstensi harus .md, .json, .txt, .yaml, atau .yml.');
   }
+}
+
+export function collectDescendantIds(categories: CategoryItem[], rootId: string): string[] {
+  const result: string[] = [rootId];
+  const queue: string[] = [rootId];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    for (const cat of categories) {
+      if (cat.parentId === current && !result.includes(cat.id)) {
+        result.push(cat.id);
+        queue.push(cat.id);
+      }
+    }
+  }
+  return result;
 }
 
 export async function checkMembership(email: string): Promise<boolean> {
@@ -43,7 +58,7 @@ export async function fetchCategories(): Promise<{ categories: CategoryItem[] }>
   const [catRes, fileRes] = await Promise.all([
     supabase
       .from('ops_categories')
-      .select('id, label, group_name')
+      .select('id, label, group_name, parent_id')
       .order('group_name', { ascending: true })
       .order('label', { ascending: true }),
     supabase.from('ops_files').select('category_id'),
@@ -61,45 +76,89 @@ export async function fetchCategories(): Promise<{ categories: CategoryItem[] }>
     id: row.id,
     label: row.label,
     group: row.group_name === 'core' ? 'core' : 'library',
+    parentId: row.parent_id ?? null,
     count: counts.get(row.id) || 0,
   }));
 
   return { categories };
 }
 
-export async function createCategory(rawName: string): Promise<{ id: string; label: string }> {
-  const slug = sanitizeSlug(rawName);
-  if (!slug) throw new Error('Nama kategori tidak valid.');
+export async function createCategory(params: {
+  name: string;
+  parentId?: string | null;
+  group?: 'core' | 'library';
+}): Promise<CategoryItem> {
+  const label = params.name.trim();
+  const slug = sanitizeSlug(label);
+  if (!slug || !label) throw new Error('Nama folder tidak valid.');
 
-  const id = `library/${slug}`;
-  const label = toLabel(slug);
+  const parentId = params.parentId || null;
+  const id = parentId ? `${parentId}/${slug}` : `${params.group === 'core' ? 'core' : 'library'}/${slug}`;
 
-  const { error } = await supabase
+  const { data: existing } = await supabase
     .from('ops_categories')
-    .upsert({ id, label, group_name: 'library' }, { onConflict: 'id' });
+    .select('id')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (existing) {
+    throw new Error(`Folder "${label}" sudah ada di lokasi ini.`);
+  }
+
+  const groupName = params.group === 'core' ? 'core' : 'library';
+  const { error } = await supabase.from('ops_categories').insert({
+    id,
+    label,
+    group_name: groupName,
+    parent_id: parentId,
+  });
 
   if (error) throw new Error(error.message);
 
-  const readmeContent = `# ${label} Library\n\nSimpan file .md skill, prompt, report, atau config MCP untuk role **${label}** di folder ini.\n`;
-  await supabase
-    .from('ops_files')
-    .upsert({ category_id: id, name: 'README.md', content: readmeContent }, { onConflict: 'category_id,name', ignoreDuplicates: true });
+  return {
+    id,
+    label,
+    group: groupName,
+    parentId,
+    count: 0,
+  };
+}
 
-  return { id, label };
+export async function renameCategory(id: string, newLabel: string): Promise<void> {
+  const label = newLabel.trim();
+  if (!label) throw new Error('Nama folder tidak boleh kosong.');
+
+  const { error } = await supabase
+    .from('ops_categories')
+    .update({ label })
+    .eq('id', id);
+
+  if (error) throw new Error(error.message);
+}
+
+export async function deleteCategory(id: string): Promise<void> {
+  const { error } = await supabase
+    .from('ops_categories')
+    .delete()
+    .eq('id', id);
+
+  if (error) throw new Error(error.message);
 }
 
 export async function fetchFiles(
-  category: string,
+  categoryIds: string[] | 'all',
   q: string,
   ext: string,
+  categoryMap?: Map<string, string>,
 ): Promise<{ files: FileSummary[] }> {
   let query = supabase
     .from('ops_files')
     .select('name, category_id, content, ext, size_bytes, updated_at')
     .order('updated_at', { ascending: false });
 
-  if (category !== 'all') {
-    query = query.eq('category_id', category);
+  if (categoryIds !== 'all') {
+    if (categoryIds.length === 0) return { files: [] };
+    query = query.in('category_id', categoryIds);
   }
   if (ext !== 'all') {
     query = query.eq('ext', ext.toLowerCase());
@@ -129,7 +188,9 @@ export async function fetchFiles(
     files.push({
       name: row.name,
       category: row.category_id,
-      categoryLabel: toLabel(row.category_id.replace(/^library\//, '')),
+      categoryLabel:
+        categoryMap?.get(row.category_id) ||
+        toLabel(row.category_id.split('/').pop() || row.category_id),
       ext: row.ext || '',
       size: row.size_bytes || 0,
       updatedAt: row.updated_at,
@@ -201,6 +262,28 @@ export async function saveFile(payload: {
   };
 }
 
+export async function uploadMultipleFiles(
+  category: string,
+  fileList: File[],
+): Promise<UploadResultItem[]> {
+  const results: UploadResultItem[] = [];
+  for (const file of fileList) {
+    try {
+      validateFilename(file.name);
+      const content = await file.text();
+      await saveFile({ category, name: file.name, content });
+      results.push({ name: file.name, ok: true });
+    } catch (err) {
+      results.push({
+        name: file.name,
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal upload',
+      });
+    }
+  }
+  return results;
+}
+
 export async function deleteFile(category: string, name: string): Promise<{ deleted: boolean }> {
   const { error } = await supabase
     .from('ops_files')
@@ -232,15 +315,18 @@ export async function downloadSingleFile(category: string, name: string): Promis
   triggerBrowserDownload(detail.name, detail.content, mime);
 }
 
-export async function exportCategoryBundle(category: string): Promise<void> {
+export async function exportCategoryBundle(
+  categoryIds: string[] | 'all',
+  bundleName: string,
+): Promise<void> {
   let query = supabase
     .from('ops_files')
     .select('category_id, name, updated_at, content')
     .order('category_id', { ascending: true })
     .order('name', { ascending: true });
 
-  if (category !== 'all') {
-    query = query.eq('category_id', category);
+  if (categoryIds !== 'all') {
+    query = query.in('category_id', categoryIds);
   }
 
   const { data, error } = await query;
@@ -253,7 +339,7 @@ export async function exportCategoryBundle(category: string): Promise<void> {
     content: row.content,
   }));
 
-  const slug = sanitizeSlug(category) || 'all';
+  const slug = sanitizeSlug(bundleName) || 'all';
   const payload = JSON.stringify(
     { exportedAt: new Date().toISOString(), count: files.length, files },
     null,
