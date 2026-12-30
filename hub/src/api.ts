@@ -284,6 +284,98 @@ export async function uploadMultipleFiles(
   return results;
 }
 
+export interface BlastUploadEntry {
+  file: File;
+  relativePath: string; // e.g. "payment-gateway/midtrans/webhook.md"
+}
+
+export interface BlastUploadSummary {
+  foldersCreated: number;
+  results: UploadResultItem[];
+}
+
+const IGNORED_SEGMENTS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '__pycache__']);
+
+export function isSupportedUploadFile(filename: string): boolean {
+  const lower = filename.toLowerCase();
+  return ALLOWED_EXTS.some((ext) => lower.endsWith(ext));
+}
+
+export function shouldIgnoreRelativePath(relativePath: string): boolean {
+  const parts = relativePath.split(/[\\/]+/).filter(Boolean);
+  return parts.some((p) => IGNORED_SEGMENTS.has(p) || p === '.DS_Store' || p === 'Thumbs.db');
+}
+
+export async function uploadFolderTree(params: {
+  rootCategoryId: string;
+  entries: BlastUploadEntry[];
+  existingCategories: CategoryItem[];
+  onProgress?: (done: number, total: number, currentLabel: string) => void;
+}): Promise<BlastUploadSummary> {
+  const { rootCategoryId, entries, existingCategories, onProgress } = params;
+
+  const knownIds = new Set(existingCategories.map((c) => c.id));
+  const rootCat = existingCategories.find((c) => c.id === rootCategoryId);
+  const rootGroup: 'core' | 'library' = rootCat?.group === 'core' ? 'core' : 'library';
+  let foldersCreated = 0;
+
+  const ensureFolderPath = async (segments: string[]): Promise<string> => {
+    let parentId = rootCategoryId;
+    for (const rawSeg of segments) {
+      const label = rawSeg.trim();
+      const slug = sanitizeSlug(label);
+      if (!slug) continue;
+      const nextId = `${parentId}/${slug}`;
+
+      if (!knownIds.has(nextId)) {
+        const { error } = await supabase.from('ops_categories').upsert(
+          {
+            id: nextId,
+            label,
+            group_name: rootGroup,
+            parent_id: parentId,
+          },
+          { onConflict: 'id', ignoreDuplicates: true },
+        );
+        if (error) throw new Error(`Gagal buat folder "${label}": ${error.message}`);
+        knownIds.add(nextId);
+        foldersCreated += 1;
+      }
+      parentId = nextId;
+    }
+    return parentId;
+  };
+
+  const results: UploadResultItem[] = [];
+  const total = entries.length;
+
+  for (let i = 0; i < total; i += 1) {
+    const entry = entries[i];
+    const normalized = entry.relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const parts = normalized.split('/').filter(Boolean);
+    const filename = parts.pop() || entry.file.name;
+
+    onProgress?.(i, total, normalized);
+
+    try {
+      validateFilename(filename);
+      const targetCategoryId = await ensureFolderPath(parts);
+      const content = await entry.file.text();
+      await saveFile({ category: targetCategoryId, name: filename, content });
+      results.push({ name: normalized, ok: true });
+    } catch (err) {
+      results.push({
+        name: normalized,
+        ok: false,
+        error: err instanceof Error ? err.message : 'Gagal upload',
+      });
+    }
+  }
+
+  onProgress?.(total, total, 'Selesai');
+  return { foldersCreated, results };
+}
+
 export async function deleteFile(category: string, name: string): Promise<{ deleted: boolean }> {
   const { error } = await supabase
     .from('ops_files')
