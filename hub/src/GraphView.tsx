@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent, type WheelEvent } from 'react';
 import {
+  Filter,
   Maximize2,
   RotateCcw,
   Search,
+  X,
   ZoomIn,
   ZoomOut,
-  X,
 } from 'lucide-react';
-import { fetchGraphDocs } from './api';
+import { collectDescendantIds, fetchGraphDocs } from './api';
 import type { CategoryItem, GraphDoc } from './types';
 
 type NodeKind = 'agent' | 'skill' | 'mcp' | 'library' | 'folder';
@@ -18,6 +19,7 @@ interface GraphNode {
   kind: NodeKind;
   category?: string;
   fileName?: string;
+  ext?: string;
   x: number;
   y: number;
   vx: number;
@@ -39,6 +41,8 @@ const NODE_COLORS: Record<NodeKind, string> = {
   folder: '#64748b',
 };
 
+const ALL_KINDS: NodeKind[] = ['agent', 'skill', 'mcp', 'library', 'folder'];
+
 function classifyFile(category: string): NodeKind {
   if (category === 'agents' || category.startsWith('agents/')) return 'agent';
   if (category === 'skills' || category.startsWith('skills/')) return 'skill';
@@ -46,21 +50,50 @@ function classifyFile(category: string): NodeKind {
   return 'library';
 }
 
+function getExt(name: string): string {
+  const idx = name.lastIndexOf('.');
+  return idx >= 0 ? name.slice(idx).toLowerCase() : '';
+}
+
+interface BuildFilters {
+  visibleKinds: Set<NodeKind>;
+  includeFolderEdges: boolean;
+  includeLinkEdges: boolean;
+  connectedOnly: boolean;
+  folderScope: string; // 'all' or category id
+  extFilter: string; // 'all' | '.md' | '.json' | '.yaml' | '.txt'
+}
+
 function buildGraphData(
   docs: GraphDoc[],
   categories: CategoryItem[],
-  includeFolders: boolean,
-  connectedOnly: boolean,
+  filters: BuildFilters,
 ): { nodes: GraphNode[]; edges: GraphEdge[] } {
   const nodeMap = new Map<string, GraphNode>();
   const edgeKeys = new Set<string>();
   const edges: GraphEdge[] = [];
 
+  const allowedCategoryIds =
+    filters.folderScope === 'all'
+      ? null
+      : new Set(collectDescendantIds(categories, filters.folderScope));
+
+  const scopedDocs = docs.filter((doc) => {
+    if (allowedCategoryIds && !allowedCategoryIds.has(doc.category)) return false;
+    const ext = getExt(doc.name);
+    if (filters.extFilter !== 'all' && ext !== filters.extFilter) return false;
+    return true;
+  });
+
+  const scopedCategories = allowedCategoryIds
+    ? categories.filter((c) => allowedCategoryIds.has(c.id))
+    : categories;
+
   const byBasename = new Map<string, string>();
   const byStem = new Map<string, string>();
   const byRelPath = new Map<string, string>();
 
-  for (const doc of docs) {
+  for (const doc of scopedDocs) {
     const lowerName = doc.name.toLowerCase();
     const stem = lowerName.replace(/\.[^.]+$/, '');
     const rel = `${doc.category}/${doc.name}`.toLowerCase();
@@ -79,15 +112,18 @@ function buildGraphData(
     edges.push({ source: a, target: b, kind });
   };
 
-  docs.forEach((doc, idx) => {
-    const angle = (idx / Math.max(docs.length, 1)) * Math.PI * 2;
+  scopedDocs.forEach((doc, idx) => {
+    const kind = classifyFile(doc.category);
+    if (!filters.visibleKinds.has(kind)) return;
+    const angle = (idx / Math.max(scopedDocs.length, 1)) * Math.PI * 2;
     const radius = 190 + (idx % 3) * 45;
     nodeMap.set(doc.id, {
       id: doc.id,
       label: doc.name,
-      kind: classifyFile(doc.category),
+      kind,
       category: doc.category,
       fileName: doc.name,
+      ext: getExt(doc.name),
       x: Math.cos(angle) * radius,
       y: Math.sin(angle) * radius,
       vx: 0,
@@ -96,10 +132,10 @@ function buildGraphData(
     });
   });
 
-  if (includeFolders) {
-    categories.forEach((cat, idx) => {
+  if (filters.visibleKinds.has('folder')) {
+    scopedCategories.forEach((cat, idx) => {
       const folderNodeId = `folder:${cat.id}`;
-      const angle = (idx / Math.max(categories.length, 1)) * Math.PI * 2;
+      const angle = (idx / Math.max(scopedCategories.length, 1)) * Math.PI * 2;
       nodeMap.set(folderNodeId, {
         id: folderNodeId,
         label: cat.label,
@@ -113,52 +149,56 @@ function buildGraphData(
       });
     });
 
-    for (const cat of categories) {
-      if (cat.parentId) {
-        addEdge(`folder:${cat.parentId}`, `folder:${cat.id}`, 'folder');
+    if (filters.includeFolderEdges) {
+      for (const cat of scopedCategories) {
+        if (cat.parentId) {
+          addEdge(`folder:${cat.parentId}`, `folder:${cat.id}`, 'folder');
+        }
       }
-    }
-    for (const doc of docs) {
-      addEdge(`folder:${doc.category}`, doc.id, 'folder');
+      for (const doc of scopedDocs) {
+        addEdge(`folder:${doc.category}`, doc.id, 'folder');
+      }
     }
   }
 
-  // Extract wikilinks [[...]], markdown links (...), and inline path references
-  const wikiRegex = /\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g;
-  const mdLinkRegex = /\]\((?:\.\/)?([^)#\s]+\.(?:md|json|yaml|yml|txt))\)/gi;
-  const pathRefRegex = /([a-z0-9_/-]+\.(?:md|json|yaml|yml|txt))/gi;
+  if (filters.includeLinkEdges) {
+    const wikiRegex = /\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g;
+    const mdLinkRegex = /\]\((?:\.\/)?([^)#\s]+\.(?:md|json|yaml|yml|txt))\)/gi;
+    const pathRefRegex = /([a-z0-9_/-]+\.(?:md|json|yaml|yml|txt))/gi;
 
-  const resolveRef = (raw: string): string | null => {
-    const cleaned = raw.trim().replace(/^\.\//, '').replace(/^\/+/, '').toLowerCase();
-    return (
-      byRelPath.get(cleaned) ||
-      byBasename.get(cleaned) ||
-      byStem.get(cleaned) ||
-      byBasename.get(cleaned.split('/').pop() || '') ||
-      byStem.get((cleaned.split('/').pop() || '').replace(/\.[^.]+$/, '')) ||
-      null
-    );
-  };
+    const resolveRef = (raw: string): string | null => {
+      const cleaned = raw.trim().replace(/^\.\//, '').replace(/^\/+/, '').toLowerCase();
+      return (
+        byRelPath.get(cleaned) ||
+        byBasename.get(cleaned) ||
+        byStem.get(cleaned) ||
+        byBasename.get(cleaned.split('/').pop() || '') ||
+        byStem.get((cleaned.split('/').pop() || '').replace(/\.[^.]+$/, '')) ||
+        null
+      );
+    };
 
-  for (const doc of docs) {
-    let match: RegExpExecArray | null;
+    for (const doc of scopedDocs) {
+      if (!nodeMap.has(doc.id)) continue;
+      let match: RegExpExecArray | null;
 
-    wikiRegex.lastIndex = 0;
-    while ((match = wikiRegex.exec(doc.content)) !== null) {
-      const targetId = resolveRef(match[1]);
-      if (targetId) addEdge(doc.id, targetId, 'link');
-    }
+      wikiRegex.lastIndex = 0;
+      while ((match = wikiRegex.exec(doc.content)) !== null) {
+        const targetId = resolveRef(match[1]);
+        if (targetId) addEdge(doc.id, targetId, 'link');
+      }
 
-    mdLinkRegex.lastIndex = 0;
-    while ((match = mdLinkRegex.exec(doc.content)) !== null) {
-      const targetId = resolveRef(match[1]);
-      if (targetId) addEdge(doc.id, targetId, 'link');
-    }
+      mdLinkRegex.lastIndex = 0;
+      while ((match = mdLinkRegex.exec(doc.content)) !== null) {
+        const targetId = resolveRef(match[1]);
+        if (targetId) addEdge(doc.id, targetId, 'link');
+      }
 
-    pathRefRegex.lastIndex = 0;
-    while ((match = pathRefRegex.exec(doc.content)) !== null) {
-      const targetId = resolveRef(match[1]);
-      if (targetId) addEdge(doc.id, targetId, 'link');
+      pathRefRegex.lastIndex = 0;
+      while ((match = pathRefRegex.exec(doc.content)) !== null) {
+        const targetId = resolveRef(match[1]);
+        if (targetId) addEdge(doc.id, targetId, 'link');
+      }
     }
   }
 
@@ -170,7 +210,7 @@ function buildGraphData(
   }
 
   let nodes = Array.from(nodeMap.values());
-  if (connectedOnly) {
+  if (filters.connectedOnly) {
     const activeIds = new Set(nodes.filter((n) => n.degree > 0).map((n) => n.id));
     nodes = nodes.filter((n) => activeIds.has(n.id));
     const filteredEdges = edges.filter(
@@ -204,8 +244,13 @@ export function GraphView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [showFolders, setShowFolders] = useState(true);
+  const [showFilterBar, setShowFilterBar] = useState(true);
+  const [visibleKinds, setVisibleKinds] = useState<Set<NodeKind>>(() => new Set(ALL_KINDS));
+  const [includeFolderEdges, setIncludeFolderEdges] = useState(true);
+  const [includeLinkEdges, setIncludeLinkEdges] = useState(true);
   const [connectedOnly, setConnectedOnly] = useState(false);
+  const [folderScope, setFolderScope] = useState('all');
+  const [extFilter, setExtFilter] = useState('all');
   const [query, setQuery] = useState('');
   const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
 
@@ -245,16 +290,79 @@ export function GraphView({
     };
   }, [categories.length]);
 
+  const folderOptions = useMemo(() => {
+    const labelPath = (cat: CategoryItem): string => {
+      const parts = [cat.label];
+      let parentId = cat.parentId;
+      while (parentId) {
+        const p = categories.find((c) => c.id === parentId);
+        if (!p) break;
+        parts.unshift(p.label);
+        parentId = p.parentId;
+      }
+      return parts.join(' / ');
+    };
+    return categories
+      .map((c) => ({ id: c.id, path: labelPath(c) }))
+      .sort((a, b) => a.path.localeCompare(b.path));
+  }, [categories]);
+
+  const activeFilters = useMemo<BuildFilters>(
+    () => ({
+      visibleKinds,
+      includeFolderEdges,
+      includeLinkEdges,
+      connectedOnly,
+      folderScope,
+      extFilter,
+    }),
+    [visibleKinds, includeFolderEdges, includeLinkEdges, connectedOnly, folderScope, extFilter],
+  );
+
+  const hasCustomFilters =
+    visibleKinds.size !== ALL_KINDS.length ||
+    !includeFolderEdges ||
+    !includeLinkEdges ||
+    connectedOnly ||
+    folderScope !== 'all' ||
+    extFilter !== 'all' ||
+    query.trim().length > 0;
+
+  const resetFilters = () => {
+    setVisibleKinds(new Set(ALL_KINDS));
+    setIncludeFolderEdges(true);
+    setIncludeLinkEdges(true);
+    setConnectedOnly(false);
+    setFolderScope('all');
+    setExtFilter('all');
+    setQuery('');
+  };
+
+  const toggleKind = (kind: NodeKind) => {
+    setVisibleKinds((prev) => {
+      const next = new Set(prev);
+      if (next.has(kind)) {
+        next.delete(kind);
+      } else {
+        next.add(kind);
+      }
+      return next;
+    });
+  };
+
   const stats = useMemo(() => {
-    const built = buildGraphData(docs, categories, showFolders, connectedOnly);
+    const built = buildGraphData(docs, categories, activeFilters);
     nodesRef.current = built.nodes;
     edgesRef.current = built.edges;
+    if (selectedNode && !built.nodes.some((n) => n.id === selectedNode.id)) {
+      setSelectedNode(null);
+    }
     return { nodeCount: built.nodes.length, edgeCount: built.edges.length };
-  }, [docs, categories, showFolders, connectedOnly]);
+  }, [docs, categories, activeFilters]);
 
   const resetLayout = () => {
     cameraRef.current = { x: 0, y: 0, zoom: 1 };
-    const built = buildGraphData(docs, categories, showFolders, connectedOnly);
+    const built = buildGraphData(docs, categories, activeFilters);
     nodesRef.current = built.nodes;
     edgesRef.current = built.edges;
   };
@@ -291,7 +399,6 @@ export function GraphView({
       const edges = edgesRef.current;
       const byId = new Map(nodes.map((n) => [n.id, n]));
 
-      // Repulsion
       for (let i = 0; i < nodes.length; i += 1) {
         const a = nodes[i];
         for (let j = i + 1; j < nodes.length; j += 1) {
@@ -310,7 +417,6 @@ export function GraphView({
         }
       }
 
-      // Spring attraction along edges
       for (const edge of edges) {
         const a = byId.get(edge.source);
         const b = byId.get(edge.target);
@@ -328,7 +434,6 @@ export function GraphView({
         b.vy -= fy;
       }
 
-      // Center gravity & velocity integration
       for (const node of nodes) {
         if (dragRef.current.mode === 'node' && dragRef.current.nodeId === node.id) {
           node.vx = 0;
@@ -343,7 +448,6 @@ export function GraphView({
         node.y += node.vy;
       }
 
-      // Neighbor highlight calculation
       const activeId = hoveredIdRef.current || selectedNode?.id || null;
       const neighbors = new Set<string>();
       if (activeId) {
@@ -363,7 +467,6 @@ export function GraphView({
       ctx.translate(width / 2 + cam.x, height / 2 + cam.y);
       ctx.scale(cam.zoom, cam.zoom);
 
-      // Draw edges
       for (const edge of edges) {
         const a = byId.get(edge.source);
         const b = byId.get(edge.target);
@@ -394,7 +497,6 @@ export function GraphView({
         ctx.stroke();
       }
 
-      // Draw nodes + labels
       ctx.font = '11px Inter, system-ui, sans-serif';
       ctx.textAlign = 'center';
 
@@ -524,7 +626,7 @@ export function GraphView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-[var(--bg)]">
-      {/* Graph toolbar */}
+      {/* Top graph toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-4 py-2 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
@@ -538,22 +640,28 @@ export function GraphView({
             />
           </div>
 
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--text-muted)]">
-            <input
-              type="checkbox"
-              checked={showFolders}
-              onChange={(e) => setShowFolders(e.target.checked)}
-            />
-            Folder
-          </label>
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[var(--text-muted)]">
-            <input
-              type="checkbox"
-              checked={connectedOnly}
-              onChange={(e) => setConnectedOnly(e.target.checked)}
-            />
-            Hanya terhubung
-          </label>
+          <button
+            type="button"
+            onClick={() => setShowFilterBar((v) => !v)}
+            className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs ${
+              showFilterBar || hasCustomFilters
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)]'
+            }`}
+          >
+            <Filter className="h-3 w-3" />
+            Filter
+          </button>
+
+          {hasCustomFilters ? (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="cursor-pointer text-[11px] text-[var(--danger)] hover:underline"
+            >
+              Reset Filter
+            </button>
+          ) : null}
 
           <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
             {stats.nodeCount} nodes · {stats.edgeCount} links
@@ -595,6 +703,70 @@ export function GraphView({
         </div>
       </div>
 
+      {/* Expandable filter bar */}
+      {showFilterBar ? (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-[var(--border)] bg-[var(--surface-muted)]/60 px-4 py-2 text-[11px]">
+          <label className="flex items-center gap-1.5">
+            <span className="text-[var(--text-muted)]">Cabang:</span>
+            <select
+              value={folderScope}
+              onChange={(e) => setFolderScope(e.target.value)}
+              className="h-7 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px]"
+            >
+              <option value="all">Semua Folder</option>
+              {folderOptions.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.path}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex items-center gap-1.5">
+            <span className="text-[var(--text-muted)]">Ekstensi:</span>
+            <select
+              value={extFilter}
+              onChange={(e) => setExtFilter(e.target.value)}
+              className="h-7 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px]"
+            >
+              <option value="all">Semua</option>
+              <option value=".md">.md</option>
+              <option value=".json">.json</option>
+              <option value=".yaml">.yaml</option>
+              <option value=".yml">.yml</option>
+              <option value=".txt">.txt</option>
+            </select>
+          </label>
+
+          <div className="flex flex-wrap items-center gap-3 text-[var(--text-muted)]">
+            <label className="inline-flex cursor-pointer items-center gap-1">
+              <input
+                type="checkbox"
+                checked={includeLinkEdges}
+                onChange={(e) => setIncludeLinkEdges(e.target.checked)}
+              />
+              Link [[wikilink]]/ref
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1">
+              <input
+                type="checkbox"
+                checked={includeFolderEdges}
+                onChange={(e) => setIncludeFolderEdges(e.target.checked)}
+              />
+              Garis folder
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1">
+              <input
+                type="checkbox"
+                checked={connectedOnly}
+                onChange={(e) => setConnectedOnly(e.target.checked)}
+              />
+              Hanya terhubung
+            </label>
+          </div>
+        </div>
+      ) : null}
+
       {/* Canvas area */}
       <div ref={containerRef} className="relative min-h-0 flex-1 overflow-hidden">
         {loading ? (
@@ -616,14 +788,30 @@ export function GraphView({
           />
         )}
 
-        {/* Legend */}
-        <div className="pointer-events-none absolute bottom-3 left-3 flex flex-wrap gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]/90 px-3 py-1.5 text-[11px] backdrop-blur">
-          {(Object.entries(NODE_COLORS) as Array<[NodeKind, string]>).map(([kind, color]) => (
-            <span key={kind} className="inline-flex items-center gap-1.5 capitalize">
-              <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: color }} />
-              {kind}
-            </span>
-          ))}
+        {/* Clickable legend = node type filter */}
+        <div className="absolute bottom-3 left-3 flex flex-wrap gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]/95 p-1.5 text-[11px] shadow-sm backdrop-blur">
+          {ALL_KINDS.map((kind) => {
+            const active = visibleKinds.has(kind);
+            return (
+              <button
+                key={kind}
+                type="button"
+                onClick={() => toggleKind(kind)}
+                title={active ? `Sembunyikan ${kind}` : `Tampilkan ${kind}`}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 capitalize transition ${
+                  active
+                    ? 'bg-[var(--surface-muted)] text-[var(--text)]'
+                    : 'opacity-40 hover:opacity-75'
+                }`}
+              >
+                <span
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{ backgroundColor: NODE_COLORS[kind] }}
+                />
+                {kind}
+              </button>
+            );
+          })}
         </div>
 
         {/* Selected node card */}
