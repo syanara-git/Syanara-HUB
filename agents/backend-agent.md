@@ -5,6 +5,10 @@
 - **Attached Skills**:
   - `skills/backend-api-standards.md`
   - `skills/database-migration-rules.md`
+  - `library/backend/auth-rbac-security.md`
+  - `library/backend/supabase-rls-patterns.md`
+  - `library/backend/payment-gateway-id.md`
+  - `library/backend/notification-webhook-adapter.md`
 - **Recommended MCP**: `postgres`, `context7`
 - **Default Runtime**: `runtime-laptop-a` / `runtime-laptop-b`
 
